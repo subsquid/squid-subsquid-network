@@ -650,8 +650,20 @@ type RewardStat = {
   liveness: { livenessCoefficient: number; tenure: number }
 }
 
+type RewardRule =
+  | { name: 'soft_cap' }
+  | {
+      name: 'fixed_budget'
+      budgetFactor: string
+      operatorTargetApr: string
+      delegatorTargetApr: string
+      budgetPerYear: string
+      firstToBlock: number
+    }
+
 type RewardConfig = { rewardEpochLength: number }
-type Rewards = { workers: RewardStat[] }
+// reward-monitor versions before the rule change do not send `rule`.
+type Rewards = { workers: RewardStat[]; rule?: RewardRule }
 type RewardData = { rewards: Rewards; apy: { apy: number } }
 
 let rewardCycleSnapshotTs = 0
@@ -700,6 +712,38 @@ function handleRewardFetchError(e: unknown) {
   rewardsLog.info(
     `rewards fetch failed ${rewardFailures} time(s) in a row; retrying in ${ms(delay)}`,
   )
+}
+
+function applyRewardRule(settings: Settings, rule: RewardRule | undefined) {
+  const fixedBudget = rule?.name === 'fixed_budget' ? parseFixedBudget(rule) : null
+  const invalid = rule?.name === 'fixed_budget' && !fixedBudget
+  if (invalid) rewardsLog.warn(`ignoring invalid fixed budget rule: ${JSON.stringify(rule)}`)
+
+  settings.rewardRule = invalid ? null : (rule?.name ?? null)
+  settings.budgetFactor = fixedBudget?.budgetFactor ?? null
+  settings.operatorTargetApr = fixedBudget?.operatorTargetApr ?? null
+  settings.delegatorTargetApr = fixedBudget?.delegatorTargetApr ?? null
+  settings.fixedBudgetPerYear = fixedBudget?.budgetPerYear ?? null
+  settings.fixedBudgetFirstToBlock = fixedBudget?.firstToBlock ?? null
+}
+
+function parseFixedBudget(rule: Extract<RewardRule, { name: 'fixed_budget' }>) {
+  const budgetFactor = Number(rule.budgetFactor)
+  const operatorTargetApr = Number(rule.operatorTargetApr)
+  const delegatorTargetApr = Number(rule.delegatorTargetApr)
+
+  const validAprs = [budgetFactor, operatorTargetApr, delegatorTargetApr].every(Number.isFinite)
+  const validBudget = /^\d+$/.test(String(rule.budgetPerYear))
+  const validBlock = Number.isSafeInteger(rule.firstToBlock)
+  if (!validAprs || !validBudget || !validBlock) return null
+
+  return {
+    budgetFactor,
+    operatorTargetApr,
+    delegatorTargetApr,
+    budgetPerYear: BigInt(rule.budgetPerYear),
+    firstToBlock: rule.firstToBlock,
+  }
 }
 
 function requestRewards(monitorUrl: string, startL1: number, endL1: number): Promise<Rewards> {
@@ -753,6 +797,7 @@ export async function updateWorkerRewardStats(ctx: MappingContext, block: BlockH
       })
       const settings = await ctx.store.getOrFail(Settings, network.name)
       settings.baseApr = apy.apy / 10000
+      applyRewardRule(settings, rewards.rule)
       for (const worker of activeWorkers) {
         const d = workersStats.get(worker.peerId)
         worker.trafficWeight = d?.traffic.trafficWeight ?? null

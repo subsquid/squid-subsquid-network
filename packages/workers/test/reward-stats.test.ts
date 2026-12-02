@@ -53,7 +53,7 @@ function calls(path: string) {
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
 describe('updateWorkerRewardStats', () => {
-  let settings: { baseApr: number | null }
+  let settings: Record<string, unknown>
   let ctx: MappingContext
   let updateWorkerRewardStats: (ctx: MappingContext, block: BlockHeader) => Promise<void>
 
@@ -136,5 +136,74 @@ describe('updateWorkerRewardStats', () => {
     await batches(3)
     expect(calls('/config')).toBe(3)
     expect(calls('/rewards/')).toBe(1)
+  })
+
+  function serveRewards(rule?: unknown) {
+    get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/config')) return { rewardEpochLength: 100 }
+      if (url.includes('/rewards/')) return { workers: [], rule }
+      return { apy: 2000 }
+    })
+  }
+
+  it('stores the fixed-budget rule from /rewards', async () => {
+    serveRewards({
+      name: 'fixed_budget',
+      budgetFactor: '0.95',
+      operatorTargetApr: '0.2',
+      delegatorTargetApr: '0.05',
+      budgetPerYear: '36000000000000000000000000',
+      firstToBlock: 26535387,
+    })
+
+    await batches(3)
+
+    expect(settings).toMatchObject({
+      rewardRule: 'fixed_budget',
+      budgetFactor: 0.95,
+      operatorTargetApr: 0.2,
+      delegatorTargetApr: 0.05,
+      fixedBudgetPerYear: 36_000_000n * 10n ** 18n,
+      fixedBudgetFirstToBlock: 26535387,
+    })
+  })
+
+  it('leaves the rule fields null when /rewards has no rule', async () => {
+    serveRewards(undefined)
+
+    await batches(3)
+
+    expect(settings).toMatchObject({
+      baseApr: 0.2,
+      rewardRule: null,
+      budgetFactor: null,
+      operatorTargetApr: null,
+      delegatorTargetApr: null,
+      fixedBudgetPerYear: null,
+      fixedBudgetFirstToBlock: null,
+    })
+  })
+
+  it('stores only the name of the soft-cap rule', async () => {
+    serveRewards({ name: 'soft_cap' })
+
+    await batches(3)
+
+    expect(settings).toMatchObject({ rewardRule: 'soft_cap', operatorTargetApr: null })
+  })
+
+  it('ignores a fixed-budget rule with invalid values', async () => {
+    serveRewards({
+      name: 'fixed_budget',
+      budgetFactor: '1',
+      operatorTargetApr: '0.2',
+      delegatorTargetApr: '0.05',
+      budgetPerYear: 'oops',
+      firstToBlock: 26535387,
+    })
+
+    await batches(3)
+
+    expect(settings).toMatchObject({ rewardRule: null, fixedBudgetPerYear: null })
   })
 })
