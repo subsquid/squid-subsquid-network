@@ -29,6 +29,13 @@ type Settings @entity {
   baseApr: Float!
 
   statsChunkCursor: DateTime
+
+  rewardRule: String
+  budgetFactor: Float
+  operatorTargetApr: Float
+  delegatorTargetApr: Float
+  fixedBudgetPerYear: BigInt
+  fixedBudgetFirstToBlock: Int
 }
 
 type Commitment @entity {

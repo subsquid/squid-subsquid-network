@@ -5,6 +5,15 @@ import type { MappingContext } from '@sqd/shared'
 import { DAY_MS, network } from '@sqd/shared'
 
 import { Settings, Worker, WorkerStatus } from '~/model'
+import {
+  FIXED_BUDGET_HISTORY_SQL,
+  type FixedBudgetHistoryRow,
+  type FixedBudgetRule,
+  averageApr,
+  estimateFixedBudgetApr,
+  getFixedBudgetRule,
+  toAprHistory,
+} from './fixedBudget'
 import { computeCapedDelegation } from './softcap'
 
 export { computeCapedDelegation }
@@ -69,6 +78,12 @@ export async function recalculateWorkerAprs(ctx: MappingContext): Promise<void> 
 
   const settings = await ctx.store.getOrFail(Settings, network.name)
 
+  const fixedBudget = getFixedBudgetRule(settings)
+  if (fixedBudget) {
+    // Old app versions show `baseApr` as the operator APR.
+    settings.baseApr = fixedBudget.operatorTargetApr * fixedBudget.budgetFactor
+  }
+
   const workers = await ctx.store.find(Worker, {
     where: { status: WorkerStatus.ACTIVE },
   })
@@ -92,8 +107,14 @@ export async function recalculateWorkerAprs(ctx: MappingContext): Promise<void> 
 
   const ninetyDaysAgo = new Date(Date.now() - 90 * DAY_MS)
 
-  // Flush pending tracked WorkerReward rows so the raw query below sees them.
+  // Flush pending tracked WorkerReward and Commitment rows so the raw queries below see them.
   await ctx.store.sync()
+
+  if (fixedBudget) {
+    await recalculateFixedBudgetAprs(ctx, workers, fixedBudget, ninetyDaysAgo)
+    log.info(`APRs recalculated for ${workers.length} active workers (fixed budget)`)
+    return
+  }
 
   // SQL-side aggregation instead of loading every WorkerReward row + joining
   // the full Worker entity (the previous `relations: {worker: true}` form
@@ -158,4 +179,27 @@ export async function recalculateWorkerAprs(ctx: MappingContext): Promise<void> 
   }
 
   log.info(`APRs recalculated for ${workers.length} active workers`)
+}
+
+async function recalculateFixedBudgetAprs(
+  ctx: MappingContext,
+  workers: Worker[],
+  rule: FixedBudgetRule,
+  since: Date,
+): Promise<void> {
+  const totalBond = workers.reduce((r, w) => r + w.bond, 0n)
+
+  const rows: FixedBudgetHistoryRow[] = await (ctx.store as any).em.query(
+    FIXED_BUDGET_HISTORY_SQL,
+    [since, rule.firstToBlock],
+  )
+  const historyByWorker = new Map(rows.map((r) => [r.worker_id, toAprHistory(r)]))
+
+  for (const worker of workers) {
+    const current = estimateFixedBudgetApr(worker, totalBond, rule)
+    const { apr, stakerApr } = averageApr(historyByWorker.get(worker.id), current)
+
+    worker.apr = apr
+    worker.stakerApr = stakerApr
+  }
 }

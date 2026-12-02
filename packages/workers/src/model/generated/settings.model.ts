@@ -43,4 +43,22 @@ export class Settings {
 
     @DateTimeColumn_({nullable: true})
     statsChunkCursor!: Date | undefined | null
+
+    @StringColumn_({nullable: true})
+    rewardRule!: string | undefined | null
+
+    @FloatColumn_({nullable: true})
+    budgetFactor!: number | undefined | null
+
+    @FloatColumn_({nullable: true})
+    operatorTargetApr!: number | undefined | null
+
+    @FloatColumn_({nullable: true})
+    delegatorTargetApr!: number | undefined | null
+
+    @BigIntColumn_({nullable: true})
+    fixedBudgetPerYear!: bigint | undefined | null
+
+    @IntColumn_({nullable: true})
+    fixedBudgetFirstToBlock!: number | undefined | null
 }
